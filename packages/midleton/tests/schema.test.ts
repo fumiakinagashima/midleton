@@ -219,3 +219,88 @@ describe('enum', () => {
         }
     });
 });
+
+describe('array', () => {
+    const tags = s.array(s.string());
+
+    test('accepts a list whose elements all match, including an empty one', () => {
+        expect(tags.validate(['a', 'b'])).toEqual({ ok: true, value: ['a', 'b'] });
+        expect(tags.validate([])).toEqual({ ok: true, value: [] });
+    });
+
+    test('rejects anything that is not an array', () => {
+        const expected = {
+            ok: false as const,
+            issues: [{ path: [], message: 'Expected array' }],
+        };
+        expect(tags.validate('a')).toEqual(expected);
+        expect(tags.validate({ 0: 'a', length: 1 })).toEqual(expected);
+        expect(tags.validate(null)).toEqual(expected);
+        expect(tags.validate(undefined)).toEqual(expected);
+    });
+
+    test('reports every invalid element with its index', () => {
+        expect(tags.validate(['a', 1, 'c', true])).toEqual({
+            ok: false,
+            issues: [
+                { path: ['1'], message: 'Expected string' },
+                { path: ['3'], message: 'Expected string' },
+            ],
+        });
+    });
+
+    test('rejects the holes of a sparse array', () => {
+        // biome-ignore lint/suspicious/noSparseArray: the hole is the point of this test
+        expect(tags.validate(['a', , 'c']).ok).toBe(false);
+    });
+
+    test('returns a new array of validated elements', () => {
+        const people = s.array(s.object({ id: s.string() }));
+        const input = [{ id: 'u_1', extra: true }];
+        const result = people.validate(input);
+        expect(result).toEqual({ ok: true, value: [{ id: 'u_1' }] });
+        if (result.ok) {
+            expect(result.value).not.toBe(input);
+        }
+    });
+
+    test('puts the index between the field and the element path', () => {
+        const people = s.array(s.object({ id: s.string() }));
+        expect(people.validate([{ id: 'u_1' }, { id: 2 }])).toEqual({
+            ok: false,
+            issues: [{ path: ['1', 'id'], message: 'Expected string' }],
+        });
+    });
+
+    test('works as an object field and reports the full path', () => {
+        const schema = s.object({ tags: s.array(s.string()) });
+        expect(schema.validate({ tags: ['a', 2] })).toEqual({
+            ok: false,
+            issues: [{ path: ['tags', '1'], message: 'Expected string' }],
+        });
+    });
+
+    test('describes itself with the schema of its items', () => {
+        expect(tags.toJSONSchema()).toEqual({ type: 'array', items: { type: 'string' } });
+        expect(s.array(s.enum(['open', 'done'])).toJSONSchema()).toEqual({
+            type: 'array',
+            items: { type: 'string', enum: ['open', 'done'] },
+        });
+    });
+
+    test('works with describe', () => {
+        expect(tags.describe('Labels').toJSONSchema()).toEqual({
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Labels',
+        });
+    });
+
+    test('infers the type of the list', () => {
+        const result = tags.validate(['a']);
+        if (result.ok) {
+            const value: string[] = result.value;
+            expect(value).toEqual(['a']);
+        }
+    });
+});

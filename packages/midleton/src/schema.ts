@@ -138,6 +138,41 @@ function enumeration<const Values extends readonly string[]>(
     });
 }
 
+/**
+ * Schema for a list in which every element matches `item`.
+ * Every invalid element is reported, with its index in `path`, e.g. `['tags', '1']`.
+ */
+function array<T>(item: Schema<T>): Schema<T[]> {
+    return describable<T[]>({
+        validate(input) {
+            if (!Array.isArray(input)) {
+                return { ok: false, issues: [{ path: [], message: 'Expected array' }] };
+            }
+            const value: T[] = [];
+            const issues: Issue[] = [];
+
+            // A `for` loop, not `forEach`: it also visits the holes of a sporse array.
+            for (let index = 0; index < input.length; index++) {
+                const result = item.validate(input[index]);
+                if (result.ok) {
+                    value.push(result.value);
+                } else {
+                    for (const issue of result.issues) {
+                        issues.push({
+                            path: [String(index), ...issue.path],
+                            message: issue.message,
+                        });
+                    }
+                }
+            }
+            return issues.length > 0 ? { ok: false, issues } : { ok: true, value };
+        },
+        toJSONSchema() {
+            return { type: 'array', items: item.toJSONSchema() };
+        },
+    });
+}
+
 /** Makes an object field optional: `undefined` is accepted and the field may be left out. */
 function optional<T>(schema: Schema<T>): Schema<T | undefined> {
     return describable<T | undefined>({
@@ -203,4 +238,4 @@ export function object<Shape extends Record<string, Schema<unknown>>>(
 }
 
 /** Schema builders. Example: `s.object({ name: s.string() })`. */
-export const s = { object, string, number, boolean, optional, enum: enumeration };
+export const s = { object, string, number, boolean, optional, enum: enumeration, array };
