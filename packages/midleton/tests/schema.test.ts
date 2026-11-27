@@ -86,3 +86,70 @@ describe('coerce', () => {
         expect(s.boolean().validate('true').ok).toBe(false);
     });
 });
+
+describe('describe', () => {
+    test('adds a description to the JSON Schema', () => {
+        expect(s.string().describe('User ID').toJSONSchema()).toEqual({
+            type: 'string',
+            description: 'User ID',
+        });
+        expect(s.number().describe('Age in years').toJSONSchema()).toEqual({
+            type: 'number',
+            description: 'Age in years',
+        });
+        expect(s.boolean().describe('Whether the user is active').toJSONSchema()).toEqual({
+            type: 'boolean',
+            description: 'Whether the user is active',
+        });
+    });
+
+    test('does not change validation', () => {
+        const schema = s.number({ coerce: true }).describe('Page size');
+        expect(schema.validate('10')).toEqual({ ok: true, value: 10 });
+        expect(schema.validate('abc').ok).toBe(false);
+    });
+
+    test('returns a new schema and leaves the original untouched', () => {
+        const base = s.string();
+        base.describe('User ID');
+        expect(base.toJSONSchema()).toEqual({ type: 'string' });
+    });
+
+    test('a second describe replaces the first', () => {
+        const schema = s.string().describe('old').describe('new');
+        expect(schema.toJSONSchema()).toEqual({ type: 'string', description: 'new' });
+    });
+
+    test('works on an object and on its fields', () => {
+        const schema = s
+            .object({ id: s.string().describe('User ID') })
+            .describe('Lookup parameters');
+        expect(schema.toJSONSchema()).toEqual({
+            type: 'object',
+            properties: { id: { type: 'string', description: 'User ID' } },
+            required: ['id'],
+            description: 'Lookup parameters',
+        });
+    });
+
+    test('optional keeps the field optional with the description on either side', () => {
+        const inner = s.object({ note: s.optional(s.string().describe('Free text')) });
+        const outer = s.object({ note: s.optional(s.string()).describe('Free text') });
+        const expected = {
+            type: 'object',
+            properties: { note: { type: 'string', description: 'Free text' } },
+            required: [],
+        };
+        expect(inner.toJSONSchema()).toEqual(expected);
+        expect(outer.toJSONSchema()).toEqual(expected);
+    });
+
+    test('keeps the inferred type', () => {
+        const schema = s.object({ id: s.string().describe('User ID') });
+        const result = schema.validate({ id: 'u_1' });
+        if (result.ok) {
+            const id: string = result.value.id;
+            expect(id).toBe('u_1');
+        }
+    });
+});

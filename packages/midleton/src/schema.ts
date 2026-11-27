@@ -22,6 +22,11 @@ export interface Schema<T> {
     toJSONSchema(): JsonSchema;
     /** Set by {@link optional}: an object field with this schema may be left out. */
     readonly optional?: true;
+    /**
+     * Returns a copy of this schema with a description, shown in the JSON Schema output.
+     * Validation and the inferred type do not change.
+     */
+    describe(description: string): Schema<T>;
 }
 
 /** Options for {@link number} and {@link boolean}. */
@@ -33,9 +38,25 @@ export interface CoerceOptions {
 /** The type a schema produces when validation succeeds. */
 export type Infer<S> = S extends Schema<infer T> ? T : never;
 
+/** A schema before `describe` is attached; builders write this and `describable` completes it. */
+type BaseSchema<T> = Omit<Schema<T>, 'describe'>;
+
+/** Adds `describe()` to a schema. Each call returns a new schema, so the original is untouched. */
+function describable<T>(base: BaseSchema<T>): Schema<T> {
+    return {
+        ...base,
+        describe(description) {
+            return describable<T>({
+                ...base,
+                toJSONSchema: () => ({ ...base.toJSONSchema(), description }),
+            });
+        },
+    };
+}
+
 /** Schema for a string value. */
 function string(): Schema<string> {
-    return {
+    return describable<string>({
         validate(input) {
             if (typeof input !== 'string') {
                 return { ok: false, issues: [{ path: [], message: 'Expected string' }] };
@@ -45,7 +66,7 @@ function string(): Schema<string> {
         toJSONSchema() {
             return { type: 'string' };
         },
-    };
+    });
 }
 
 /**
@@ -53,7 +74,7 @@ function string(): Schema<string> {
  * With `coerce`, a numeric string such as `'10'` is converted first.
  */
 function number(options: CoerceOptions = {}): Schema<number> {
-    return {
+    return describable<number>({
         validate(input) {
             // An empty or blank string would become 0, so it is not treated as a number.
             const value =
@@ -68,12 +89,12 @@ function number(options: CoerceOptions = {}): Schema<number> {
         toJSONSchema() {
             return { type: 'number' };
         },
-    };
+    });
 }
 
 /** Schema for a boolean value. */
 function boolean(options: CoerceOptions = {}): Schema<boolean> {
-    return {
+    return describable<boolean>({
         validate(input) {
             let value = input;
             if (options.coerce) {
@@ -91,12 +112,12 @@ function boolean(options: CoerceOptions = {}): Schema<boolean> {
         toJSONSchema() {
             return { type: 'boolean' };
         },
-    };
+    });
 }
 
 /** Makes an object field optional: `undefined` is accepted and the field may be left out. */
 function optional<T>(schema: Schema<T>): Schema<T | undefined> {
-    return {
+    return describable<T | undefined>({
         optional: true,
         validate(input) {
             return input === undefined ? { ok: true, value: undefined } : schema.validate(input);
@@ -104,7 +125,7 @@ function optional<T>(schema: Schema<T>): Schema<T | undefined> {
         toJSONSchema() {
             return schema.toJSONSchema();
         },
-    };
+    });
 }
 
 /**
@@ -114,7 +135,8 @@ function optional<T>(schema: Schema<T>): Schema<T | undefined> {
 export function object<Shape extends Record<string, Schema<unknown>>>(
     shape: Shape,
 ): Schema<{ [K in keyof Shape]: Infer<Shape[K]> }> {
-    return {
+    type Value = { [K in keyof Shape]: Infer<Shape[K]> };
+    return describable<Value>({
         validate(input) {
             // Arrays are objects in JS, but they are not a valid input here.
             if (typeof input !== 'object' || input === null || Array.isArray(input)) {
@@ -154,7 +176,7 @@ export function object<Shape extends Record<string, Schema<unknown>>>(
                     .map(([key]) => key),
             };
         },
-    };
+    });
 }
 
 /** Schema builders. Example: `s.object({ name: s.string() })`. */
