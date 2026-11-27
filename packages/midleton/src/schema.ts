@@ -115,6 +115,29 @@ function boolean(options: CoerceOptions = {}): Schema<boolean> {
     });
 }
 
+/**
+ * Schema for one of a fixed set of strings. The validated type is the union of the listed values,
+ * e.g. `s.enum(['open', 'done'])` gives `'open' | 'done'`.
+ */
+function enumeration<const Values extends readonly string[]>(
+    values: Values,
+): Schema<Values[number]> {
+    return describable<Values[number]>({
+        validate(input) {
+            if (typeof input !== 'string' || !values.includes(input)) {
+                return {
+                    ok: false,
+                    issues: [{ path: [], message: `Expected one of: ${values.join(', ')}` }],
+                };
+            }
+            return { ok: true, value: input as Values[number] };
+        },
+        toJSONSchema() {
+            return { type: 'string', enum: [...values] };
+        },
+    });
+}
+
 /** Makes an object field optional: `undefined` is accepted and the field may be left out. */
 function optional<T>(schema: Schema<T>): Schema<T | undefined> {
     return describable<T | undefined>({
@@ -180,4 +203,4 @@ export function object<Shape extends Record<string, Schema<unknown>>>(
 }
 
 /** Schema builders. Example: `s.object({ name: s.string() })`. */
-export const s = { object, string, number, boolean, optional };
+export const s = { object, string, number, boolean, optional, enum: enumeration };

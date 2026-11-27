@@ -153,3 +153,69 @@ describe('describe', () => {
         }
     });
 });
+
+describe('enum', () => {
+    const status = s.enum(['open', 'done']);
+
+    test('accepts each listed value', () => {
+        expect(status.validate('open')).toEqual({ ok: true, value: 'open' });
+        expect(status.validate('done')).toEqual({ ok: true, value: 'done' });
+    });
+
+    test('rejects other strings and non-strings with the allowed values in the message', () => {
+        const expected = {
+            ok: false as const,
+            issues: [{ path: [], message: 'Expected one of: open, done' }],
+        };
+        expect(status.validate('closed')).toEqual(expected);
+        expect(status.validate(1)).toEqual(expected);
+        expect(status.validate(undefined)).toEqual(expected);
+        expect(status.validate(null)).toEqual(expected);
+    });
+
+    test('is case-sensitive', () => {
+        expect(status.validate('Open').ok).toBe(false);
+    });
+
+    test('describes itself as a string with an enum', () => {
+        expect(status.toJSONSchema()).toEqual({ type: 'string', enum: ['open', 'done'] });
+    });
+
+    test('works with describe', () => {
+        expect(status.describe('Task state').toJSONSchema()).toEqual({
+            type: 'string',
+            enum: ['open', 'done'],
+            description: 'Task state',
+        });
+    });
+
+    test('works as an object field and reports the field path', () => {
+        const schema = s.object({ status: s.enum(['open', 'done']) });
+        expect(schema.validate({ status: 'done' })).toEqual({
+            ok: true,
+            value: { status: 'done' },
+        });
+        expect(schema.validate({ status: 'closed' })).toEqual({
+            ok: false,
+            issues: [{ path: ['status'], message: 'Expected one of: open, done' }],
+        });
+    });
+
+    test('works with optional', () => {
+        const schema = s.object({ status: s.optional(s.enum(['open', 'done'])) });
+        expect(schema.validate({}).ok).toBe(true);
+        expect(schema.toJSONSchema()).toEqual({
+            type: 'object',
+            properties: { status: { type: 'string', enum: ['open', 'done'] } },
+            required: [],
+        });
+    });
+
+    test('infers the union of the listed values', () => {
+        const result = status.validate('open');
+        if (result.ok) {
+            const value: 'open' | 'done' = result.value;
+            expect(value).toBe('open');
+        }
+    });
+});
