@@ -1,4 +1,4 @@
-import type { AnyOp, Ctx } from './op.js';
+import { type AnyOp, type Ctx, isAllowed } from './op.js';
 import { OpError } from './op-error.js';
 
 type Id = string | number | null;
@@ -49,6 +49,13 @@ export async function handleMcp(
         const operation = typeof params.name === 'string' ? tools.get(params.name) : undefined;
         if (operation === undefined) {
             return failure(id, -32602, 'Unknown tool');
+        }
+        if (!(await isAllowed(operation, ctx))) {
+            // Reported as a tool error, like other failures of a known tool.
+            return result(id, {
+                content: [{ type: 'text', text: 'Forbidden' }],
+                isError: true,
+            });
         }
         let input: unknown;
         if (operation.input !== undefined) {

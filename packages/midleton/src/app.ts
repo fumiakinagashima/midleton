@@ -1,6 +1,14 @@
 import type { Authenticator } from './auth.js';
 import { handleMcp } from './mcp.js';
-import { type AnyOp, type Ctx, type DefaultEnv, type DefineOp, defineOp, type Op } from './op.js';
+import {
+    type AnyOp,
+    type Ctx,
+    type DefaultEnv,
+    type DefineOp,
+    defineOp,
+    isAllowed,
+    type Op,
+} from './op.js';
 import { OpError } from './op-error.js';
 import { problem } from './problem.js';
 import { createRouter } from './router.js';
@@ -92,6 +100,9 @@ export function createApp<Env = DefaultEnv>(): App<Env> {
             return problem(404, 'No route matches this request');
         }
         const operation = match.value;
+        if (!(await isAllowed(operation, ctx))) {
+            return problem(403, 'Not allowed to perform this operation');
+        }
 
         let input: unknown;
         if (operation.input !== undefined) {
