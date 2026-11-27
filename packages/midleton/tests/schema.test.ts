@@ -304,3 +304,82 @@ describe('array', () => {
         }
     });
 });
+
+describe('string length', () => {
+    test('minLength rejects a shorter string and accepts the boundary', () => {
+        const schema = s.string({ minLength: 2 });
+        expect(schema.validate('a')).toEqual({
+            ok: false,
+            issues: [{ path: [], message: 'Expected at least 2 character(s)' }],
+        });
+        expect(schema.validate('ab')).toEqual({ ok: true, value: 'ab' });
+    });
+
+    test('minLength: 1 rejects an empty string', () => {
+        expect(s.string({ minLength: 1 }).validate('').ok).toBe(false);
+    });
+
+    test('maxLength rejects a longer string and accepts the boundary', () => {
+        const schema = s.string({ maxLength: 3 });
+        expect(schema.validate('abcd')).toEqual({
+            ok: false,
+            issues: [{ path: [], message: 'Expected at most 3 character(s)' }],
+        });
+        expect(schema.validate('abc')).toEqual({ ok: true, value: 'abc' });
+        expect(schema.validate('')).toEqual({ ok: true, value: '' });
+    });
+
+    test('minLength and maxLength work together', () => {
+        const schema = s.string({ minLength: 2, maxLength: 3 });
+        expect(schema.validate('a').ok).toBe(false);
+        expect(schema.validate('ab').ok).toBe(true);
+        expect(schema.validate('abc').ok).toBe(true);
+        expect(schema.validate('abcd').ok).toBe(false);
+    });
+
+    test('counts code points, not UTF-16 units', () => {
+        // '😀' is one character, although its `length` is 2.
+        expect(s.string({ maxLength: 1 }).validate('😀').ok).toBe(true);
+        expect(s.string({ minLength: 2 }).validate('😀').ok).toBe(false);
+        expect(s.string({ minLength: 2 }).validate('😀😀').ok).toBe(true);
+    });
+
+    test('a value that is not a string is still reported as Expected string', () => {
+        expect(s.string({ minLength: 1 }).validate(1)).toEqual({
+            ok: false,
+            issues: [{ path: [], message: 'Expected string' }],
+        });
+    });
+
+    test('without options nothing changes', () => {
+        expect(s.string().validate('').ok).toBe(true);
+        expect(s.string().toJSONSchema()).toEqual({ type: 'string' });
+    });
+
+    test('is published in the JSON Schema', () => {
+        expect(s.string({ minLength: 1, maxLength: 100 }).toJSONSchema()).toEqual({
+            type: 'string',
+            minLength: 1,
+            maxLength: 100,
+        });
+        expect(JSON.stringify(s.string({ minLength: 1 }).toJSONSchema())).toBe(
+            '{"type":"string","minLength":1}',
+        );
+    });
+
+    test('works with describe', () => {
+        expect(s.string({ minLength: 1 }).describe('Title').toJSONSchema()).toEqual({
+            type: 'string',
+            minLength: 1,
+            description: 'Title',
+        });
+    });
+
+    test('reports the field path inside an object', () => {
+        const schema = s.object({ title: s.string({ minLength: 1 }) });
+        expect(schema.validate({ title: '' })).toEqual({
+            ok: false,
+            issues: [{ path: ['title'], message: 'Expected at least 1 character(s)' }],
+        });
+    });
+});

@@ -35,6 +35,14 @@ export interface CoerceOptions {
     readonly coerce?: boolean;
 }
 
+/** Options for {@link string}. Length are counted in Unicode Code points, as JSON Schema does. */
+export interface StringOptions {
+    /** The shortest accepted Length. */
+    readonly minLength?: number;
+    /** The longest accepted length. */
+    readonly maxLength?: number;
+}
+
 /** The type a schema produces when validation succeeds. */
 export type Infer<S> = S extends Schema<infer T> ? T : never;
 
@@ -55,16 +63,38 @@ function describable<T>(base: BaseSchema<T>): Schema<T> {
 }
 
 /** Schema for a string value. */
-function string(): Schema<string> {
+function string(options: StringOptions = {}): Schema<string> {
+    const { minLength, maxLength } = options;
     return describable<string>({
         validate(input) {
             if (typeof input !== 'string') {
                 return { ok: false, issues: [{ path: [], message: 'Expected string' }] };
             }
+            if (minLength !== undefined || maxLength !== undefined) {
+                // Spreading counts code points, so an emoju is one character, as in JSON Schema.
+                const length = [...input].length;
+                if (minLength !== undefined && length < minLength) {
+                    return {
+                        ok: false,
+                        issues: [
+                            { path: [], message: `Expected at least ${minLength} character(s)` },
+                        ],
+                    };
+                }
+                if (maxLength !== undefined && length > maxLength) {
+                    return {
+                        ok: false,
+                        issues: [
+                            { path: [], message: `Expected at most ${maxLength} character(s)` },
+                        ],
+                    };
+                }
+            }
             return { ok: true, value: input };
         },
         toJSONSchema() {
-            return { type: 'string' };
+            // Options that are not set are `undefined` and disappear when the schema is serialized.
+            return { type: 'string', minLength, maxLength };
         },
     });
 }
