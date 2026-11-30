@@ -123,6 +123,25 @@ describe('input validation', () => {
         const response = await post('not json');
         expect(response.status).toBe(400);
     });
+
+    test('accepts a request without a body when the path supplies the input', async () => {
+        const remove = op({
+            input: s.object({ id: s.string() }),
+            handler: (input) => ({ id: input.id }),
+        });
+        const removeApp = createApp().expose(remove, { rest: 'DELETE /items/:id' });
+        const response = await removeApp.fetch(
+            new Request('http://localhost/items/42', { method: 'DELETE' }),
+        );
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ id: '42' });
+    });
+
+    test('an empty body falls back to input validation, not Invalid JSON', async () => {
+        const response = await post('');
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ detail: 'Invalid input' });
+    });
 });
 
 describe('path parameters', () => {

@@ -109,15 +109,20 @@ export function createApp<Env = DefaultEnv>(): App<Env> {
             const query = Object.fromEntries(searchParams);
             let raw: unknown = { ...query, ...match.params };
             if (request.method !== 'GET' && request.method !== 'HEAD') {
-                let body: unknown;
-                try {
-                    body = await request.json();
-                } catch {
-                    return problem(400, 'Invalid JSON');
+                // An empty body (e.g. DELETE) is fine: the input then comes from the query and
+                // the path only, which `raw` already holds.
+                const text = await request.text();
+                if (text !== '') {
+                    let body: unknown;
+                    try {
+                        body = JSON.parse(text);
+                    } catch {
+                        return problem(400, 'Invalid JSON');
+                    }
+                    // Path parameters come last so a body cannot override the resource in the URL,
+                    // and the body comes after the query so it wins over it.
+                    raw = isRecord(body) ? { ...query, ...body, ...match.params } : body;
                 }
-                // Path parameters come last so a body cannot override the resource in the URL,
-                // and the body comes after the query so it wins over it.
-                raw = isRecord(body) ? { ...query, ...body, ...match.params } : body;
             }
             const result = operation.input.validate(raw);
             if (!result.ok) {
