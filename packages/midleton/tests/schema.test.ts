@@ -383,3 +383,65 @@ describe('string length', () => {
         });
     });
 });
+
+describe('number min and max', () => {
+    test('min rejects a smaller number and accepts the boundary', () => {
+        const schema = s.number({ min: 1 });
+        expect(schema.validate(0)).toEqual({
+            ok: false,
+            issues: [{ path: [], message: 'Expected at least 1' }],
+        });
+        expect(schema.validate(1)).toEqual({ ok: true, value: 1 });
+    });
+
+    test('max rejects a larger number and accepts the boundary', () => {
+        const schema = s.number({ max: 100 });
+        expect(schema.validate(101)).toEqual({
+            ok: false,
+            issues: [{ path: [], message: 'Expected at most 100' }],
+        });
+        expect(schema.validate(100)).toEqual({ ok: true, value: 100 });
+    });
+
+    test('min and max work together, and a negative bound is allowed', () => {
+        const schema = s.number({ min: -5, max: 5 });
+        expect(schema.validate(-6).ok).toBe(false);
+        expect(schema.validate(-5).ok).toBe(true);
+        expect(schema.validate(5).ok).toBe(true);
+        expect(schema.validate(6).ok).toBe(false);
+    });
+
+    test('a non-number still gives Expected number', () => {
+        expect(s.number({ min: 1 }).validate('5')).toEqual({
+            ok: false,
+            issues: [{ path: [], message: 'Expected number' }],
+        });
+    });
+
+    test('the range is checked after coerce converts the string', () => {
+        const schema = s.number({ coerce: true, min: 1, max: 100 });
+        expect(schema.validate('10')).toEqual({ ok: true, value: 10 });
+        expect(schema.validate('0').ok).toBe(false);
+        expect(schema.validate('101').ok).toBe(false);
+    });
+
+    test('toJSONSchema publishes minimum and maximum', () => {
+        expect(s.number({ min: 1, max: 100 }).toJSONSchema()).toEqual({
+            type: 'number',
+            minimum: 1,
+            maximum: 100,
+        });
+        expect(JSON.stringify(s.number({ min: 1 }).toJSONSchema())).toBe(
+            '{"type":"number","minimum":1}',
+        );
+        expect(JSON.stringify(s.number().toJSONSchema())).toBe('{"type":"number"}');
+    });
+
+    test('describe keeps minimum and maximum', () => {
+        expect(s.number({ min: 1 }).describe('Page').toJSONSchema()).toEqual({
+            type: 'number',
+            minimum: 1,
+            description: 'Page',
+        });
+    });
+});

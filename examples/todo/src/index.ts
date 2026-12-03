@@ -34,7 +34,7 @@ const listTodos = app.op({
 const getTodo = app.op({
     description: 'Get one todo by id',
     input: s.object({
-        id: s.number({ coerce: true }).describe('Todo id'),
+        id: s.number({ coerce: true, min: 1 }).describe('Todo id'),
     }),
     handler: async (input, ctx) => {
         const row = await ctx.db

@@ -35,6 +35,14 @@ export interface CoerceOptions {
     readonly coerce?: boolean;
 }
 
+/** Options for {@link number}. */
+export interface NumberOptions extends CoerceOptions {
+    /** The smallest accepted value, inclusive. */
+    readonly min?: number;
+    /** The largest accepted value, inclusive. */
+    readonly max?: number;
+}
+
 /** Options for {@link string}. Length are counted in Unicode Code points, as JSON Schema does. */
 export interface StringOptions {
     /** The shortest accepted Length. */
@@ -102,8 +110,10 @@ function string(options: StringOptions = {}): Schema<string> {
 /**
  * Schema for a finite number. NaN and Infinity cannot be written in JSON, so they are rejected.
  * With `coerce`, a numeric string such as `'10'` is converted first.
+ * `min` and `max` are inclusive nad are checked after the conversion.
  */
-function number(options: CoerceOptions = {}): Schema<number> {
+function number(options: NumberOptions = {}): Schema<number> {
+    const { min, max } = options;
     return describable<number>({
         validate(input) {
             // An empty or blank string would become 0, so it is not treated as a number.
@@ -114,10 +124,17 @@ function number(options: CoerceOptions = {}): Schema<number> {
             if (typeof value !== 'number' || !Number.isFinite(value)) {
                 return { ok: false, issues: [{ path: [], message: 'Expected number' }] };
             }
+            if (min !== undefined && value < min) {
+                return { ok: false, issues: [{ path: [], message: `Expected at least ${min}` }] };
+            }
+            if (max !== undefined && value > max) {
+                return { ok: false, issues: [{ path: [], message: `Expected at most ${max}` }] };
+            }
             return { ok: true, value: value };
         },
         toJSONSchema() {
-            return { type: 'number' };
+            // Options that are not set are `undefined` and disappear when the schema is serialized.
+            return { type: 'number', minimum: min, maximum: max };
         },
     });
 }
