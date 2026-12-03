@@ -15,6 +15,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const LATEST_VERSION = '2025-11-25';
+
+/** Protocol versions this server speaks. `tools/list` and `tools/call` are the same in all of them. */
+const SUPPORTED_VERSIONS: readonly string[] = [LATEST_VERSION, '2025-06-18', '2025-03-26'];
+
+const SERVER_INFO = { name: 'midleton', version: '0.0.0' };
+
 /** Handles one MCP JSON-RPC request (Streamable HTTP, JSON responses only). */
 export async function handleMcp(
     tools: ReadonlyMap<string, AnyOp>,
@@ -31,6 +38,26 @@ export async function handleMcp(
         return failure(null, -32600, 'Invalid Request', 400);
     }
     const id = (body.id ?? null) as Id;
+
+    // A notification needs no answer; thetransport says to accept it with 202 and no body.
+    if (body.method.startsWith('notifications/')) {
+        return new Response(null, { status: 202 });
+    }
+
+    if (body.method === 'initialize') {
+        const params = isRecord(body.params) ? body.params : {};
+        const requested = params.protocolVersion;
+        // Echo the client's version if we speak it; otherwise offer our latest.
+        const protocolVersion =
+            typeof requested === 'string' && SUPPORTED_VERSIONS.includes(requested)
+                ? requested
+                : LATEST_VERSION;
+        return result(id, {
+            protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: SERVER_INFO,
+        });
+    }
 
     if (body.method === 'tools/list') {
         return result(id, {

@@ -177,4 +177,48 @@ describe('MCP', () => {
         const res = (await response.json()) as Rpc;
         expect(res.result.content[0].text).toBe(`{"message":"Hi, Ann"}`);
     });
+
+    test('initialize echoes a supported protocol version', async () => {
+        const res = await rpc({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: {
+                protocolVersion: '2025-06-18',
+                capabilities: {},
+                clientInfo: { name: 'test', version: '1.0.0' },
+            },
+        });
+        expect(res.result).toEqual({
+            protocolVersion: '2025-06-18',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'midleton', version: '0.0.0' },
+        });
+    });
+
+    test('initialize answers with the latest version when the requested one is unknown', async () => {
+        const res = await rpc({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: { protocolVersion: '1999-01-01' },
+        });
+        expect(res.result.protocolVersion).toBe('2025-11-25');
+    });
+
+    test('initialize without params still answers', async () => {
+        const res = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize' });
+        expect(res.result.protocolVersion).toBe('2025-11-25');
+    });
+
+    test('a notification gets 202 with no body', async () => {
+        const response = await app.fetch(
+            new Request('http://localhost/mcp', {
+                method: 'POST',
+                body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+            }),
+        );
+        expect(response.status).toBe(202);
+        expect(await response.text()).toBe('');
+    });
 });
