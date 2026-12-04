@@ -226,4 +226,46 @@ describe('MCP', () => {
         expect(response.status).toBe(202);
         expect(await response.text()).toBe('');
     });
+    
+    const withVersion = (version: string, body: unknown): Promise<Response> =>
+        Promise.resolve(
+            app.fetch(
+                new Request('http://localhost/mcp', {
+                    method: 'POST',
+                    headers: { 'MCP-Protocol-Version': version },
+                    body: JSON.stringify(body),
+                }),
+            ),
+        );
+
+    test('a supported MCP-Protocol-Version header is accepted', async () => {
+        const response = await withVersion('2025-06-18', {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/list',
+        });
+        expect(response.status).toBe(200);
+    });
+
+    test('an unsupported MCP-Protocol-Version header gives 400', async () => {
+        const response = await withVersion('1999-01-01', {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/list',
+        });
+        expect(response.status).toBe(400);
+        const body = (await response.json()) as Rpc;
+        expect(body.error.code).toBe(-32600);
+    });
+
+    test('initialize ignores the header, because the version is negotiated there', async () => {
+        const response = await withVersion('1999-01-01', {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: { protocolVersion: '2025-11-25' },
+        });
+        expect(response.status).toBe(200);
+    });
+
 });

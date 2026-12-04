@@ -39,6 +39,13 @@ export async function handleMcp(
     }
     const id = (body.id ?? null) as Id;
 
+    // After `initialize`, clients name the version they speak in a header.
+    // A missing header is allowed (the spec says to assume 2025-03-26).
+    const version = request.headers.get('MCP-Protocol-Version');
+    if (body.method !== 'initialize' && version !== null && !SUPPORTED_VERSIONS.includes(version)) {
+        return failure(id, -32600, `Unsupported protocol version: ${version}`, 400);
+    }
+
     // A notification needs no answer; thetransport says to accept it with 202 and no body.
     if (body.method.startsWith('notifications/')) {
         return new Response(null, { status: 202 });
