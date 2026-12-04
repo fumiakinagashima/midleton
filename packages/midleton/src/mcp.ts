@@ -59,6 +59,11 @@ export async function handleMcp(
         });
     }
 
+    // A liveness check: the spec asks for an empty result, whatever the params are.
+    if (body.method === 'ping') {
+        return result(id, {});
+    }
+
     if (body.method === 'tools/list') {
         return result(id, {
             tools: [...tools].map(([name, operation]) => ({

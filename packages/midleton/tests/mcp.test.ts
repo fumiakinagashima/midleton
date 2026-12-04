@@ -211,6 +211,11 @@ describe('MCP', () => {
         expect(res.result.protocolVersion).toBe('2025-11-25');
     });
 
+    test('ping answers with an empty result', async () => {
+        const res = await rpc({ jsonrpc: '2.0', id: 7, method: 'ping' });
+        expect(res.result).toEqual({});
+    });
+
     test('a notification gets 202 with no body', async () => {
         const response = await app.fetch(
             new Request('http://localhost/mcp', {
