@@ -226,7 +226,7 @@ describe('MCP', () => {
         expect(response.status).toBe(202);
         expect(await response.text()).toBe('');
     });
-    
+
     const withVersion = (version: string, body: unknown): Promise<Response> =>
         Promise.resolve(
             app.fetch(
@@ -267,5 +267,4 @@ describe('MCP', () => {
         });
         expect(response.status).toBe(200);
     });
-
 });

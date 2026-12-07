@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { s } from '../src/index.js';
+import { type Infer, s } from '../src/index.js';
 
 describe('number and boolean', () => {
     test('s.number accepts finite numbers only', () => {
@@ -443,5 +443,22 @@ describe('number min and max', () => {
             minimum: 1,
             description: 'Page',
         });
+    });
+});
+
+describe('Infer', () => {
+    test('is exported from the entry point and gives the validated type', () => {
+        const schema = s.object({
+            title: s.string(),
+            tags: s.array(s.enum(['a', 'b'])),
+        });
+        type Input = Infer<typeof schema>;
+
+        const input: Input = { title: 'x', tags: ['a', 'b'] };
+        expect(schema.validate(input).ok).toBe(true);
+
+        // @ts-expect-error `zzz` is not a field of the schema
+        const unknownField: Input['zzz'] = 1;
+        expect(unknownField).toBe(1);
     });
 });
