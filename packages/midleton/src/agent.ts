@@ -7,13 +7,16 @@ const MAX_STEPS = 5;
 /** The port of `fetch` the agent uses; tests pass a fake. */
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
-export interface AskOptions {
-    /** Anthropic API key. */
-    readonly apiKey: string;
+export interface AgentOptions {
     /** Model id, e.g. `'claude-sonnet-5-5'` */
     readonly model: string;
     /** Replaces the global `fetch`. */
     readonly fetch?: Fetch;
+}
+
+export interface AskOptions extends AgentOptions {
+    /** Anthropic API key. */
+    readonly apiKey: string;
 }
 
 interface ContentBlock {

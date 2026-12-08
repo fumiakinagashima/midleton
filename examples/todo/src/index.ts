@@ -2,6 +2,7 @@ import { createApp, OpError, s } from 'midleton';
 
 interface Env {
     DB: D1Database;
+    ANTHROPIC_API_KEY: string;
 }
 
 interface TodoRow {
@@ -104,10 +105,11 @@ const deleteTodo = app.op({
     },
 });
 
-app.expose(listTodos, { rest: 'GET /todos', mcp: 'list_todos' });
-app.expose(getTodo, { rest: 'GET /todos/:id', mcp: 'get_todo' });
-app.expose(createTodo, { rest: 'POST /todos', mcp: 'create_todo' });
-app.expose(updateTodo, { rest: 'PATCH /todos/:id', mcp: 'update_todo' });
+app.expose(listTodos, { rest: 'GET /todos', mcp: 'list_todos', agent: 'list_todos' });
+app.expose(getTodo, { rest: 'GET /todos/:id', mcp: 'get_todo', agent: 'get_todo' });
+app.expose(createTodo, { rest: 'POST /todos', mcp: 'create_todo', agent: 'create_todo' });
+app.expose(updateTodo, { rest: 'PATCH /todos/:id', mcp: 'update_todo', agent: 'update_todo' });
 app.expose(deleteTodo, { rest: 'DELETE /todos/:id', mcp: 'delete_todo' });
+app.agent('assistant', { model: 'claude-sonnet-5-5' });
 
 export default { fetch: app.fetch };

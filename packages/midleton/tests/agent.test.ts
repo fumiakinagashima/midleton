@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { createApp, OpError, s } from '../src/index.js';
+import { type App, createApp, OpError, s } from '../src/index.js';
 
 interface Sent {
     model: string;
@@ -10,13 +10,15 @@ interface Sent {
 const fakeClaude = (replies: unknown[]) => {
     const sent: Sent[] = [];
     const urls: string[] = [];
+    const keys: Array<string | undefined> = [];
     const send = async (url: string, init: RequestInit): Promise<Response> => {
         urls.push(url);
+        keys.push((init.headers as Record<string, string> | undefined)?.['x-api-key']);
         sent.push(JSON.parse(String(init.body)) as Sent);
         const reply = replies.shift();
         return reply instanceof Response ? reply : Response.json(reply);
     };
-    return { sent, urls, send };
+    return { sent, urls, keys, send };
 };
 
 const app = createApp();
@@ -127,5 +129,58 @@ describe('app.ask', () => {
         const { send } = fakeClaude([new Response('nope', { status: 401 })]);
         const error = await app.ask('Hello', { ...options, fetch: send }).catch((e: Error) => e);
         expect((error as Error).message).toBe('Claude API error: 401');
+    });
+});
+
+describe('POST /agents/:name', () => {
+    const makeAgentApp = (send: ReturnType<typeof fakeClaude>['send']): App => {
+        const target = createApp();
+        const hello = target.op({
+            description: 'Say hello',
+            input: s.object({ name: s.string() }),
+            handler: (input) => ({ message: `Hello, ${input.name}!` }),
+        });
+        return target
+            .expose(hello, { agent: 'greet' })
+            .agent('assistant', { model: 'claude-sonnet-5-5', fetch: send });
+    };
+
+    const post = (
+        target: App,
+        body: string,
+        env: Record<string, unknown> = { ANTHROPIC_API_KEY: 'test-key' },
+    ) =>
+        target.fetch(
+            new Request('http://localhost/agents/assistant', { method: 'POST', body }),
+            env,
+        );
+
+    test('answers a prompt, calling the exposed tool on the way', async () => {
+        const { sent, urls, keys, send } = fakeClaude([
+            callGreet,
+            { content: [{ type: 'text', text: 'Said hello to Taro.' }] },
+        ]);
+        const response = await post(makeAgentApp(send), JSON.stringify({ prompt: 'Greet Taro' }));
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ answer: 'Said hello to Taro.' });
+        expect(sent).toHaveLength(2);
+        expect(urls[0]).toBe('https://api.anthropic.com/v1/messages');
+        expect(keys[0]).toBe('test-key');
+    });
+
+    test('answers 500 without calling Claude when the API key is not set', async () => {
+        const { sent, send } = fakeClaude([]);
+        const response = await post(makeAgentApp(send), JSON.stringify({ prompt: 'Hi' }), {});
+        expect(response.status).toBe(500);
+        expect(sent).toHaveLength(0);
+    });
+
+    test('rejects a body without a prompt before calling Claude', async () => {
+        const { sent, send } = fakeClaude([]);
+        const target = makeAgentApp(send);
+        expect((await post(target, '{}')).status).toBe(400);
+        expect((await post(target, '{"prompt": ""}')).status).toBe(400);
+        expect((await post(target, 'not json')).status).toBe(400);
+        expect(sent).toHaveLength(0);
     });
 });

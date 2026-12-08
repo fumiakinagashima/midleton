@@ -1,4 +1,4 @@
-import { type AskOptions, runAgent } from './agent.js';
+import { type AgentOptions, type AskOptions, runAgent } from './agent.js';
 import type { Authenticator } from './auth.js';
 import { handleMcp } from './mcp.js';
 import {
@@ -13,6 +13,7 @@ import {
 import { OpError } from './op-error.js';
 import { problem } from './problem.js';
 import { createRouter } from './router.js';
+import { s } from './schema.js';
 
 export interface ExposeOptions {
     /** Method and path, e.g. `'POST /greet'`. */
@@ -73,10 +74,25 @@ export interface App<Env = DefaultEnv, C = Ctx<Env>> {
      * so an operation whose `authorize` needs the caller is refused.
      */
     ask(prompt: string, options: AskOptions & { readonly env?: Env }): Promise<string>;
+    /**
+     * Serves `POST /agents/<name>`: the body `{ "prompt": "..." }` goes to Claude, which can call
+     * every operation exposed with `agent`; the reply is `{ "answer": "..." }`.
+     * The API key is read from `env.ANTHROPIC_API_KEY`. Tools run with the request's `ctx`,
+     * so `ctx.caller` and each operation's `authorize()` apply
+     */
+    agent(name: string, options: AgentOptions): App<Env, C>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const promptSchema = s.object({ prompt: s.string({ minLength: 1 }) });
+
+function readApiKey(env: unknown): string | undefined {
+    return isRecord(env) && typeof env.ANTHROPIC_API_KEY === 'string'
+        ? env.ANTHROPIC_API_KEY
+        : undefined;
 }
 
 /** Creates an app with no operations exposed. */
@@ -227,6 +243,34 @@ export function createApp<Env = DefaultEnv>(): App<Env> {
 
         ask(prompt, options) {
             return runAgent(prompt, agentTools, options, buildCtx(options.env ?? {}));
+        },
+
+        agent(name, options) {
+            routes.add(`POST /agents/${name}`, async (request, ctx) => {
+                const apiKey = readApiKey(ctx.env);
+                if (apiKey === undefined) {
+                    // A server misconfiguration: the details stay server-side.
+                    return problem(500, 'Agent is not configured');
+                }
+                let body: unknown;
+                try {
+                    body = await request.json();
+                } catch {
+                    return problem(400, 'Invalid JSON');
+                }
+                const input = promptSchema.validate(body);
+                if (!input.ok) {
+                    return problem(400, 'Invalid input', { issues: input.issues });
+                }
+                const answer = await runAgent(
+                    input.value.prompt,
+                    agentTools,
+                    { ...options, apiKey },
+                    ctx,
+                );
+                return Response.json({ answer });
+            });
+            return app;
         },
     };
 
