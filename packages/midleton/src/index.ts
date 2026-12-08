@@ -1,5 +1,6 @@
 export const VERSION = '0.0.0';
 
+export type { AskOptions } from './agent.js';
 export {
     type App,
     createApp,

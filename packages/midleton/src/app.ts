@@ -1,3 +1,4 @@
+import { type AskOptions, runAgent } from './agent.js';
 import type { Authenticator } from './auth.js';
 import { handleMcp } from './mcp.js';
 import {
@@ -18,6 +19,8 @@ export interface ExposeOptions {
     readonly rest?: string;
     /** Tool name, e.g. `'greet'`. The tool is served at `POST /mcp`. */
     readonly mcp?: string;
+    /** Tool name for the agent, e.g. `'greet'`. Used by `app.ask()`. */
+    readonly agent?: string;
 }
 
 /** Runs around every request. Call `next()` to continue, or return a `Response` to stop. */
@@ -64,6 +67,12 @@ export interface App<Env = DefaultEnv, C = Ctx<Env>> {
     route(pattern: string, handler: RouteHandler<C>): App<Env, C>;
     /** Handles a standard `Request`. `env` is passed through to handlers as `ctx.env`. */
     fetch(request: Request, env?: Env): Promise<Response>;
+    /**
+     * Asks Claude a question. The model can call every operation exposed with `agent`.
+     * Runs outside a request: `ctx` holds `env` and the `extend()` services, but no `caller`,
+     * so an operation whose `authorize` needs the caller is refused.
+     */
+    ask(prompt: string, options: AskOptions & { readonly env?: Env }): Promise<string>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -75,8 +84,14 @@ export function createApp<Env = DefaultEnv>(): App<Env> {
     const router = createRouter<AnyOp>();
     const routes = createRouter<RouteHandler<Ctx<unknown>>>();
     const tools = new Map<string, AnyOp>();
+    const agentTools = new Map<string, AnyOp>();
     const factories: Array<(env: unknown) => object> = [];
     const middlewares: Array<Middleware<Ctx<unknown>>> = [];
+
+    function buildCtx(env: unknown): Ctx<unknown> {
+        // `env` comes last so a factory cannot replace it.
+        return Object.assign({}, ...factories.map((factory) => factory(env)), { env });
+    }
 
     // The roiuting and handling that used to be the whole of `fetch`.
     async function dispatch(request: Request, ctx: Ctx<unknown>): Promise<Response> {
@@ -152,6 +167,9 @@ export function createApp<Env = DefaultEnv>(): App<Env> {
             if (options.mcp !== undefined) {
                 tools.set(options.mcp, erased);
             }
+            if (options.agent !== undefined) {
+                agentTools.set(options.agent, erased);
+            }
             return app;
         },
 
@@ -196,13 +214,7 @@ export function createApp<Env = DefaultEnv>(): App<Env> {
 
         async fetch(request, env) {
             // Workers always passes `env`; the fallback is for callers that pass only a request, such as tests.
-            const base = env ?? {};
-            // `env` comes last so a factory cannot replace it.
-            const ctx: Ctx<unknown> = Object.assign(
-                {},
-                ...factories.map((factory) => factory(base)),
-                { env: base },
-            );
+            const ctx = buildCtx(env ?? {});
             // Build the chain from the inside out: the last middleware wraps `dispatch`,
             // and each earlier one wraps the next, so the first one runs outermost.
             let handler = () => dispatch(request, ctx);
@@ -211,6 +223,10 @@ export function createApp<Env = DefaultEnv>(): App<Env> {
                 handler = async () => middleware(request, ctx, next);
             }
             return handler();
+        },
+
+        ask(prompt, options) {
+            return runAgent(prompt, agentTools, options, buildCtx(options.env ?? {}));
         },
     };
 

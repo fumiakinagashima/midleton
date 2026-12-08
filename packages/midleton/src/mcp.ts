@@ -1,5 +1,5 @@
-import { type AnyOp, type Ctx, isAllowed } from './op.js';
-import { OpError } from './op-error.js';
+import type { AnyOp, Ctx } from './op.js';
+import { runTool, toolDefinition } from './tools.js';
 
 type Id = string | number | null;
 
@@ -73,13 +73,7 @@ export async function handleMcp(
 
     if (body.method === 'tools/list') {
         return result(id, {
-            tools: [...tools].map(([name, operation]) => ({
-                name,
-                // Left out of the JSON when undefined.
-                description: operation.description,
-                // MCP requires `inputSchema` to be an object schema, even without input.
-                inputSchema: operation.input?.toJSONSchema() ?? { type: 'object' },
-            })),
+            tools: [...tools].map(([name, operation]) => toolDefinition(name, operation)),
         });
     }
 
@@ -89,34 +83,15 @@ export async function handleMcp(
         if (operation === undefined) {
             return failure(id, -32602, 'Unknown tool');
         }
-        if (!(await isAllowed(operation, ctx))) {
-            // Reported as a tool error, like other failures of a known tool.
+        const outcome = await runTool(operation, params.arguments ?? {}, ctx);
+        // Failures are tool errors (not protocol errors) so the model can see what went wrong.
+        if (!outcome.ok) {
             return result(id, {
-                content: [{ type: 'text', text: 'Forbidden' }],
+                content: [{ type: 'text', text: outcome.message }],
                 isError: true,
             });
         }
-        let input: unknown;
-        if (operation.input !== undefined) {
-            const validated = operation.input.validate(params.arguments ?? {});
-            if (!validated.ok) {
-                // Reported as a tool error (not a protocol error) so the model can fix its call.
-                return result(id, {
-                    content: [{ type: 'text', text: JSON.stringify(validated.issues) }],
-                    isError: true,
-                });
-            }
-            input = validated.value;
-        }
-        try {
-            const output = await operation.handler(input, ctx);
-            return result(id, { content: [{ type: 'text', text: JSON.stringify(output) }] });
-        } catch (error) {
-            // Reported as a tool error so the model can see what went wrong.
-            // Only OpError messages are shown; other errors stay server-side.
-            const message = error instanceof OpError ? error.message : 'Internal error';
-            return result(id, { content: [{ type: 'text', text: message }], isError: true });
-        }
+        return result(id, { content: [{ type: 'text', text: JSON.stringify(outcome.value) }] });
     }
 
     return failure(id, -32601, 'Method not found');
