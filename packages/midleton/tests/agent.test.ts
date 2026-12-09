@@ -1,10 +1,21 @@
 import { describe, expect, test } from 'bun:test';
-import { type App, bearer, createApp, OpError, s } from '../src/index.js';
+import {
+    type App,
+    bearer,
+    claude,
+    createApp,
+    type Message,
+    OpError,
+    type Provider,
+    type Reply,
+    s,
+} from '../src/index.js';
 
 interface Sent {
     model: string;
     tools: Array<{ name: string; description?: string; input_schema: unknown }>;
     messages: Array<{ role: string; content: unknown }>;
+    max_tokens: number;
 }
 
 const fakeClaude = (replies: unknown[]) => {
@@ -268,5 +279,48 @@ describe('auth on the agent endpoint', () => {
         expect(state.ran).toBe(false);
         expect(toolResult(sent)?.is_error).toBe(true);
         expect(toolResult(sent)?.content).toBe('Forbidden');
+    });
+});
+
+describe('provider options', () => {
+    test('runs the loop with any provider, not only Claude', async () => {
+        const seen: Message[][] = [];
+        const replies: Reply[] = [
+            { text: '', calls: [{ id: 'c1', name: 'greet', input: { name: 'Taro' } }], raw: null },
+            { text: 'Done', calls: [], raw: null },
+        ];
+        const provider: Provider = async (request) => {
+            seen.push([...request.messages]);
+            return replies.shift() as Reply;
+        };
+        const answer = await app.ask('Greet Taro', { ...options, provider });
+        expect(answer).toBe('Done');
+        expect(seen[1]?.[2]).toEqual({
+            role: 'tool',
+            results: [{ id: 'c1', content: '{"message":"Hello, Taro!"}', isError: false }],
+        });
+    });
+
+    test('takes maxTokens and maxSteps', async () => {
+        const { sent, send } = fakeClaude([callGreet, callGreet, callGreet]);
+        await expect(
+            app.ask('Loop', { ...options, fetch: send, maxTokens: 256, maxSteps: 2 }),
+        ).rejects.toThrow('within 2 steps');
+        expect(sent.map((body) => body.max_tokens)).toEqual([256, 256]);
+    });
+
+    test('claude() takes the URL and the API version', async () => {
+        const seen: Array<{ url: string; version: string | undefined }> = [];
+        const send = async (url: string, init: RequestInit): Promise<Response> => {
+            const headers = init.headers as Record<string, string>;
+            seen.push({ url, version: headers['anthropic-version'] });
+            return Response.json({ content: [{ type: 'text', text: 'ok' }] });
+        };
+        await app.ask('Hi', {
+            ...options,
+            fetch: send,
+            provider: claude({ url: 'http://localhost/v1/messages', version: '2099-01-01' }),
+        });
+        expect(seen).toEqual([{ url: 'http://localhost/v1/messages', version: '2099-01-01' }]);
     });
 });
