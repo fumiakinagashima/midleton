@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { type App, createApp, OpError, s } from '../src/index.js';
+import { type App, bearer, createApp, OpError, s } from '../src/index.js';
 
 interface Sent {
     model: string;
@@ -182,5 +182,91 @@ describe('POST /agents/:name', () => {
         expect((await post(target, '{"prompt": ""}')).status).toBe(400);
         expect((await post(target, 'not json')).status).toBe(400);
         expect(sent).toHaveLength(0);
+    });
+});
+
+describe('auth on the agent endpoint', () => {
+    interface Caller {
+        name: string;
+    }
+
+    const makeAuthApp = (send: ReturnType<typeof fakeClaude>['send']) => {
+        const state = { ran: false };
+        const target = createApp().authenticate(
+            bearer<unknown, Caller>((token) =>
+                token === 'taro' || token === 'admin' ? { name: token } : undefined,
+            ),
+        );
+        const whoami = target.op({
+            description: 'Return the caller',
+            handler: (_input, ctx) => ({ caller: ctx.caller }),
+        });
+        const adminOnly = target.op({
+            description: 'Admin only',
+            authorize: (ctx) => ctx.caller.name === 'admin',
+            handler: () => {
+                state.ran = true;
+                return 'done';
+            },
+        });
+        const app = target
+            .expose(whoami, { agent: 'whoami' })
+            .expose(adminOnly, { agent: 'admin_only' })
+            .agent('assistant', { model: 'claude-sonnet-5-5', fetch: send });
+        return { app, state };
+    };
+
+    const call = (name: string) => ({
+        content: [{ type: 'tool_use', id: 'toolu_1', name, input: {} }],
+    });
+    const done = { content: [{ type: 'text', text: 'done' }] };
+
+    const post = (app: Pick<App, 'fetch'>, token?: string) =>
+        app.fetch(
+            new Request('http://localhost/agents/assistant', {
+                method: 'POST',
+                body: JSON.stringify({ prompt: 'Go' }),
+                headers: token === undefined ? {} : { Authorization: `Bearer ${token}` },
+            }),
+            { ANTHROPIC_API_KEY: 'test-key' },
+        );
+
+    const toolResult = (sent: Array<{ messages: Array<{ content: unknown }> }>) => {
+        const results = sent[1]?.messages[2]?.content as
+            | Array<{ content: string; is_error: boolean }>
+            | undefined;
+        return results?.[0];
+    };
+
+    test('gives the tool the caller that authenticate() found', async () => {
+        const { sent, send } = fakeClaude([call('whoami'), done]);
+        const { app } = makeAuthApp(send);
+        expect((await post(app, 'taro')).status).toBe(200);
+        expect(toolResult(sent)?.content).toBe('{"caller":{"name":"taro"}}');
+    });
+
+    test('answers 401 without calling Claude when the token is missing or wrong', async () => {
+        const { sent, send } = fakeClaude([]);
+        const { app } = makeAuthApp(send);
+        expect((await post(app)).status).toBe(401);
+        expect((await post(app, 'stranger')).status).toBe(401);
+        expect(sent).toHaveLength(0);
+    });
+
+    test('lets a tool run when authorize() allows the caller', async () => {
+        const { sent, send } = fakeClaude([call('admin_only'), done]);
+        const { app, state } = makeAuthApp(send);
+        await post(app, 'admin');
+        expect(state.ran).toBe(true);
+        expect(toolResult(sent)?.is_error).toBe(false);
+    });
+
+    test('refuses a tool when authorize() rejects the caller', async () => {
+        const { sent, send } = fakeClaude([call('admin_only'), done]);
+        const { app, state } = makeAuthApp(send);
+        await post(app, 'taro');
+        expect(state.ran).toBe(false);
+        expect(toolResult(sent)?.is_error).toBe(true);
+        expect(toolResult(sent)?.content).toBe('Forbidden');
     });
 });
