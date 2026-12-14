@@ -2,7 +2,7 @@
 
 A lightweight, dependency-free backend framework for AI-native apps on Cloudflare Workers.
 
-Define an **operation** once (description, input schema, handler). Midleton serves it as a REST endpoint and as an MCP tool.
+Define an **operation** once (description, input schema, handler). Midleton serves it as a REST endpoint, an MCP tool and an agent tool.
 
 > **Status: pre-release.** The API can still change. Midleton is not published to npm yet; see [Try it](#try-it).
 
@@ -44,6 +44,46 @@ Invalid input is rejected before your handler runs: REST answers `400` with an [
 
 For a complete app with D1, `extend()` and full CRUD, see [`examples/todo`](examples/todo).
 
+## Agents
+
+An operation can also be a tool for an LLM. Add `agent` to `expose()`, and register an agent with `app.agent()`:
+
+```ts
+import { createApp, s } from 'midleton';
+
+interface Env {
+    ANTHROPIC_API_KEY: string;
+}
+
+const app = createApp<Env>();
+
+const greet = app.op({
+    description: 'Say hello to someone',
+    input: s.object({ name: s.string({ minLength: 1 }) }),
+    handler: (input) => ({ message: `Hello, ${input.name}!` }),
+});
+
+app.expose(greet, { rest: 'POST /greet', mcp: 'greet', agent: 'greet' });
+app.agent('assistant', { model: 'claude-sonnet-5-5' });
+
+export default { fetch: app.fetch };
+```
+
+`app.agent()` serves `POST /agents/assistant`. The model may call the operations exposed with `agent`; each call runs your handler and the result goes back to the model, until it answers in text:
+
+```sh
+curl -X POST http://localhost:8787/agents/assistant \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt": "Greet Taro"}'
+# {"answer": "..."}
+```
+
+- The API key is read from `env.ANTHROPIC_API_KEY` on each request. Locally, put it in `.dev.vars`; when deployed, use `wrangler secret put ANTHROPIC_API_KEY`.
+- Only operations exposed with `agent` are offered to the model, so an operation can stay on REST and MCP only (as `delete` does in `examples/todo`).
+- Tools run with the request's `ctx`, so `authenticate()` and `authorize()` apply to what the model does, too.
+- Outside a request, `app.ask(prompt, { apiKey, model })` runs the same loop. There is no `ctx.caller` there, so an operation whose `authorize` needs the caller is refused.
+- The LLM service is a `Provider`. Claude is the default (`claude()`); `maxTokens` and `maxSteps` are options.
+
 ## What is in it
 
 - **Operations**: one `op()` definition, exposed as REST and MCP with `expose()`. Raw routes (`app.route()`) remain for webhooks and other cases that are not operations.
@@ -53,10 +93,11 @@ For a complete app with D1, `extend()` and full CRUD, see [`examples/todo`](exam
 - **Middleware**: `app.use((request, ctx, next) => Response)`. It wraps REST, MCP and raw routes.
 - **Auth**: `app.authenticate(bearer(verify))` or your own `Authenticator` sets a typed `ctx.caller`. A per-operation `authorize(ctx)` hook answers `403` (REST) or a tool error (MCP).
 - **MCP**: `initialize`, `ping`, `tools/list` and `tools/call` over Streamable HTTP, stateless. Protocol versions 2025-11-25, 2025-06-18 and 2025-03-26.
+- **Agents**: `expose(op, { agent })` and `app.agent(name, { model })`. A tool loop over the Claude Messages API with `fetch`, no dependencies. Tools run through the same `authenticate()` and `authorize()` as REST and MCP.
 - **Errors**: `throw new OpError(404, 'Not found')` becomes an RFC 9457 problem.
 - **No runtime dependencies.** The library is about 3 KiB gzipped.
 
-Not done yet: Cloudflare Access authentication, `.meta()` on schemas, the 2026-07-28 MCP revision, the agent runtime and MCP Apps UI.
+Not done yet: Cloudflare Access authentication, `.meta()` on schemas, the 2026-07-28 MCP revision, agent conversation history and streaming, providers other than Claude, and MCP Apps UI.
 
 ## Requirements
 
@@ -83,6 +124,8 @@ bunx wrangler dev
 ```
 
 The example is served at `http://localhost:8787`: `GET /todos` for REST and `POST /mcp` for MCP. `examples/todo` imports `midleton` from `dist`, so run `bun run build` again after changing `packages/midleton/src`.
+
+To try the `assistant` agent in the example, put `ANTHROPIC_API_KEY=<your key>` in `examples/todo/.dev.vars` (git-ignored), restart `wrangler dev`, and `POST` a `{ "prompt": "..." }` to `http://localhost:8787/agents/assistant`.
 
 ## Development
 
