@@ -8,5 +8,9 @@
             "database_name": "example-todo",
             "database_id": "local-only"
         }
-    ]
+    ],
+    "durable_objects": {
+        "bindings": [{ "name": "CONVERSATIONS", "class_name": "ConversationStore" }]
+    },
+    "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ConversationStore"] }]
 }

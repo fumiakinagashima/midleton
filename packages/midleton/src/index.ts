@@ -10,6 +10,7 @@ export {
 } from './app.js';
 export { type Authenticator, bearer, type Rejected, type VerifyToken } from './auth.js';
 export { type ClaudeConfig, claude } from './claude.js';
+export { ConversationStore } from './conversation.js';
 export { type Ctx, type DefineOp, type Op, op } from './op.js';
 export { OpError } from './op-error.js';
 export type {

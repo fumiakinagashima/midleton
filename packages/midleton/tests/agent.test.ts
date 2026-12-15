@@ -10,6 +10,7 @@ import {
     type Reply,
     s,
 } from '../src/index.js';
+import { fakeNamespace } from './fake-durable.js';
 
 interface Sent {
     model: string;
@@ -596,6 +597,114 @@ describe('streaming on the agent endpoint', () => {
         const response = await post(makeApp(send), {});
         expect(response.status).toBe(400);
         expect(response.headers.get('content-type')).toBe('application/problem+json');
+        expect(sent).toHaveLength(0);
+    });
+});
+
+describe('history in a Durable Object', () => {
+    const text = (value: string) => ({ content: [{ type: 'text', text: value }] });
+
+    const makeApp = (send: ReturnType<typeof fakeClaude>['send']) =>
+        createApp().agent('assistant', {
+            model: 'claude-sonnet-5-5',
+            fetch: send,
+            history: 'CONVERSATIONS',
+        });
+
+    const post = (
+        target: Pick<App, 'fetch'>,
+        body: object,
+        env: Record<string, unknown>,
+        headers: Record<string, string> = {},
+    ) =>
+        target.fetch(
+            new Request('http://localhost/agents/assistant', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(body),
+            }),
+            env,
+        );
+
+    test('continues a conversation after the app restarted', async () => {
+        const namespace = fakeNamespace();
+        const env = { ANTHROPIC_API_KEY: 'test-key', CONVERSATIONS: namespace };
+        const first = fakeClaude([text('Nice to meet you, Taro.')]);
+        const reply = await post(
+            makeApp(first.send),
+            { prompt: 'My name is Taro', conversationId: 'c1' },
+            env,
+        );
+        expect(reply.status).toBe(200);
+
+        // A new app has an empty memory: only the Durable Object can supply the history.
+        const second = fakeClaude([text('Taro.')]);
+        await post(makeApp(second.send), { prompt: 'What is my name?', conversationId: 'c1' }, env);
+        expect(second.sent[0]?.messages).toEqual([
+            { role: 'user', content: 'My name is Taro' },
+            { role: 'assistant', content: text('Nice to meet you, Taro.').content },
+            { role: 'user', content: 'What is my name?' },
+        ]);
+        expect(new Set(namespace.names)).toEqual(new Set(['assistant:c1']));
+    });
+
+    test('a failed request is not stored', async () => {
+        const env = { ANTHROPIC_API_KEY: 'test-key', CONVERSATIONS: fakeNamespace() };
+        const { sent, send } = fakeClaude([
+            new Response('overloaded', { status: 500 }),
+            text('ok'),
+        ]);
+        const target = makeApp(send);
+        const failed = await post(target, { prompt: 'First', conversationId: 'c1' }, env);
+        expect(failed.status).toBe(500);
+        const retry = await post(target, { prompt: 'Second', conversationId: 'c1' }, env);
+        expect(retry.status).toBe(200);
+        expect(sent[1]?.messages).toEqual([{ role: 'user', content: 'Second' }]);
+    });
+
+    test('a streamed answer is stored too', async () => {
+        const env = { ANTHROPIC_API_KEY: 'test-key', CONVERSATIONS: fakeNamespace() };
+        const streamed = new Response(
+            [
+                {
+                    type: 'content_block_start',
+                    index: 0,
+                    content_block: { type: 'text', text: '' },
+                },
+                {
+                    type: 'content_block_delta',
+                    index: 0,
+                    delta: { type: 'text_delta', text: 'Hello' },
+                },
+                { type: 'content_block_stop', index: 0 },
+                { type: 'message_stop' },
+            ]
+                .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+                .join(''),
+        );
+        const { sent, send } = fakeClaude([streamed, text('Again')]);
+        const target = makeApp(send);
+        const response = await post(target, { prompt: 'Hi', conversationId: 'c1' }, env, {
+            accept: 'text/event-stream',
+        });
+        // Read the stream to its end: the history is stored just before `done`.
+        expect(await response.text()).toContain('event: done');
+        await post(target, { prompt: 'More', conversationId: 'c1' }, env);
+        expect(sent[1]?.messages).toEqual([
+            { role: 'user', content: 'Hi' },
+            { role: 'assistant', content: [{ type: 'text', text: 'Hello' }] },
+            { role: 'user', content: 'More' },
+        ]);
+    });
+
+    test('answers 500 without calling Claude when the binding is missing', async () => {
+        const { sent, send } = fakeClaude([]);
+        const response = await post(
+            makeApp(send),
+            { prompt: 'Hi' },
+            { ANTHROPIC_API_KEY: 'test-key' },
+        );
+        expect(response.status).toBe(500);
         expect(sent).toHaveLength(0);
     });
 });

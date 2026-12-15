@@ -1,5 +1,6 @@
 import { type AgentOptions, type AskOptions, runAgent } from './agent.js';
 import type { Authenticator } from './auth.js';
+import { durableHistory, memoryHistory, readNamespace } from './conversation.js';
 import { handleMcp } from './mcp.js';
 import {
     type AnyOp,
@@ -12,7 +13,6 @@ import {
 } from './op.js';
 import { OpError } from './op-error.js';
 import { problem } from './problem.js';
-import type { Message } from './provider.js';
 import { createRouter } from './router.js';
 import { s } from './schema.js';
 import { eventStream } from './sse.js';
@@ -77,14 +77,17 @@ export interface App<Env = DefaultEnv, C = Ctx<Env>> {
      */
     ask(prompt: string, options: AskOptions & { readonly env?: Env }): Promise<string>;
     /**
-     * Servers `POST /agents/<name>`: the body `{ "prompt": "...", "conversationId",?: "..."}` goes
+     * Serves `POST /agents/<name>`: the body `{ "prompt": "...", "conversationId"?: "..." }` goes
      * to Claude, which can call every operation exposed with `agent`; the reply is
-     * `{ "answer": "...", "conversationId": "..."}`. Send the same `conversationId` to continue
-     * a conversation; without one, a new id is made. History is kept in memory for now.
+     * `{ "answer": "...", "conversationId": "..." }`. With `Accept: text/event-stream` the reply
+     * is a stream of `text`, then `done` (or `error`) events. Send the same `conversationId` to
+     * continue a conversation.
+     * `history` names a Durable Object namespace binding in `env` (a `ConversationStore`); without
+     * it the history is kept in memory, which is lost when the isolate restarts.
      * The API key is read from `env.ANTHROPIC_API_KEY`. Tools run with the request's `ctx`,
      * so `ctx.caller` and each operation's `authorize()` apply
      */
-    agent(name: string, options: AgentOptions): App<Env, C>;
+    agent(name: string, options: AgentOptions & { readonly history?: string }): App<Env, C>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -252,14 +255,22 @@ export function createApp<Env = DefaultEnv>(): App<Env> {
             return runAgent(prompt, agentTools, options, buildCtx(options.env ?? {}));
         },
 
-        agent(name, options) {
-            // In memory: gone when the isolate restarts, and not shared between isolates.
-            const conversations = new Map<string, Message[]>();
+        agent(name, { history: binding, ...options }) {
+            // Without a `history` binding: in memory, gone when the isolate restarts.
+            const memory = memoryHistory();
             routes.add(`POST /agents/${name}`, async (request, ctx) => {
                 const apiKey = readApiKey(ctx.env);
                 if (apiKey === undefined) {
                     // A server misconfiguration: the details stay server-side.
                     return problem(500, 'Agent is not configured');
+                }
+                let history = memory;
+                if (binding !== undefined) {
+                    const namespace = readNamespace(ctx.env, binding);
+                    if (namespace === undefined) {
+                        return problem(500, 'Agent is not configured');
+                    }
+                    history = durableHistory(namespace, name);
                 }
                 let body: unknown;
                 try {
@@ -272,8 +283,9 @@ export function createApp<Env = DefaultEnv>(): App<Env> {
                     return problem(400, 'Invalid input', { issues: input.issues });
                 }
                 const conversationId = input.value.conversationId ?? crypto.randomUUID();
-                // Work on a copy: a failed run must not leave a half-finished history behind
-                const messages = [...(conversations.get(conversationId) ?? [])];
+                const stored = await history.load(conversationId);
+                // Work on a copy: a failed run must not leave a half-finished history behind.
+                const messages = [...stored];
                 const prompt = input.value.prompt;
                 if (request.headers.get('accept')?.includes('text/event-stream')) {
                     return eventStream(async (send) => {
@@ -284,7 +296,7 @@ export function createApp<Env = DefaultEnv>(): App<Env> {
                             ctx,
                             messages,
                         );
-                        conversations.set(conversationId, messages);
+                        await history.append(conversationId, messages.slice(stored.length));
                         send('done', { conversationId });
                     });
                 }
@@ -295,7 +307,7 @@ export function createApp<Env = DefaultEnv>(): App<Env> {
                     ctx,
                     messages,
                 );
-                conversations.set(conversationId, messages);
+                await history.append(conversationId, messages.slice(stored.length));
                 return Response.json({ answer, conversationId });
             });
             return app;
