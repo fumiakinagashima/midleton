@@ -12,6 +12,7 @@ import {
 } from './op.js';
 import { OpError } from './op-error.js';
 import { problem } from './problem.js';
+import type { Message } from './provider.js';
 import { createRouter } from './router.js';
 import { s } from './schema.js';
 
@@ -75,8 +76,10 @@ export interface App<Env = DefaultEnv, C = Ctx<Env>> {
      */
     ask(prompt: string, options: AskOptions & { readonly env?: Env }): Promise<string>;
     /**
-     * Serves `POST /agents/<name>`: the body `{ "prompt": "..." }` goes to Claude, which can call
-     * every operation exposed with `agent`; the reply is `{ "answer": "..." }`.
+     * Servers `POST /agents/<name>`: the body `{ "prompt": "...", "conversationId",?: "..."}` goes
+     * to Claude, which can call every operation exposed with `agent`; the reply is
+     * `{ "answer": "...", "conversationId": "..."}`. Send the same `conversationId` to continue
+     * a conversation; without one, a new id is made. History is kept in memory for now.
      * The API key is read from `env.ANTHROPIC_API_KEY`. Tools run with the request's `ctx`,
      * so `ctx.caller` and each operation's `authorize()` apply
      */
@@ -87,7 +90,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const promptSchema = s.object({ prompt: s.string({ minLength: 1 }) });
+const agentInput = s.object({
+    prompt: s.string({ minLength: 1 }),
+    conversationId: s.optional(s.string({ minLength: 1 })),
+});
 
 function readApiKey(env: unknown): string | undefined {
     return isRecord(env) && typeof env.ANTHROPIC_API_KEY === 'string'
@@ -246,6 +252,8 @@ export function createApp<Env = DefaultEnv>(): App<Env> {
         },
 
         agent(name, options) {
+            // In memory: gone when the isolate restarts, and not shared between isolates.
+            const conversations = new Map<string, Message[]>();
             routes.add(`POST /agents/${name}`, async (request, ctx) => {
                 const apiKey = readApiKey(ctx.env);
                 if (apiKey === undefined) {
@@ -258,17 +266,22 @@ export function createApp<Env = DefaultEnv>(): App<Env> {
                 } catch {
                     return problem(400, 'Invalid JSON');
                 }
-                const input = promptSchema.validate(body);
+                const input = agentInput.validate(body);
                 if (!input.ok) {
                     return problem(400, 'Invalid input', { issues: input.issues });
                 }
+                const conversationId = input.value.conversationId ?? crypto.randomUUID();
+                // Work on a copy: a failed run must not leave a half-finished history behind
+                const messages = [...(conversations.get(conversationId) ?? [])];
                 const answer = await runAgent(
                     input.value.prompt,
                     agentTools,
                     { ...options, apiKey },
                     ctx,
+                    messages,
                 );
-                return Response.json({ answer });
+                conversations.set(conversationId, messages);
+                return Response.json({ answer, conversationId });
             });
             return app;
         },

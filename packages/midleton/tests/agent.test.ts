@@ -173,7 +173,10 @@ describe('POST /agents/:name', () => {
         ]);
         const response = await post(makeAgentApp(send), JSON.stringify({ prompt: 'Greet Taro' }));
         expect(response.status).toBe(200);
-        expect(await response.json()).toEqual({ answer: 'Said hello to Taro.' });
+        expect(await response.json()).toEqual({
+            answer: 'Said hello to Taro.',
+            conversationId: expect.any(String),
+        });
         expect(sent).toHaveLength(2);
         expect(urls[0]).toBe('https://api.anthropic.com/v1/messages');
         expect(keys[0]).toBe('test-key');
@@ -322,5 +325,97 @@ describe('provider options', () => {
             provider: claude({ url: 'http://localhost/v1/messages', version: '2099-01-01' }),
         });
         expect(seen).toEqual([{ url: 'http://localhost/v1/messages', version: '2099-01-01' }]);
+    });
+});
+
+describe('conversation history on the agent endpoint', () => {
+    interface Answer {
+        answer?: string;
+        conversationId?: string;
+    }
+
+    const text = (value: string) => ({ content: [{ type: 'text', text: value }] });
+
+    const makeApp = (send: ReturnType<typeof fakeClaude>['send']) =>
+        createApp().agent('assistant', { model: 'claude-sonnet-5-5', fetch: send });
+
+    const ask = async (target: Pick<App, 'fetch'>, body: object) => {
+        const response = await target.fetch(
+            new Request('http://localhost/agents/assistant', {
+                method: 'POST',
+                body: JSON.stringify(body),
+            }),
+            { ANTHROPIC_API_KEY: 'test-key' },
+        );
+        return { status: response.status, body: (await response.json()) as Answer };
+    };
+
+    test('the same conversationId continues the conversation', async () => {
+        const { sent, send } = fakeClaude([text('Nice to meet you, Taro.'), text('Taro.')]);
+        const target = makeApp(send);
+        const first = await ask(target, { prompt: 'My name is Taro' });
+        expect(first.body.conversationId).toEqual(expect.any(String));
+        const second = await ask(target, {
+            prompt: 'What is my name?',
+            conversationId: first.body.conversationId,
+        });
+        expect(second.body.answer).toBe('Taro.');
+        expect(second.body.conversationId).toBe(first.body.conversationId);
+        expect(sent[1]?.messages).toEqual([
+            { role: 'user', content: 'My name is Taro' },
+            { role: 'assistant', content: text('Nice to meet you, Taro.').content },
+            { role: 'user', content: 'What is my name?' },
+        ]);
+    });
+
+    test('another conversationId starts a fresh conversation and is returned as given', async () => {
+        const { sent, send } = fakeClaude([text('one'), text('two')]);
+        const target = makeApp(send);
+        await ask(target, { prompt: 'First' });
+        const other = await ask(target, { prompt: 'Second', conversationId: 'other' });
+        expect(other.body.conversationId).toBe('other');
+        expect(sent[1]?.messages).toEqual([{ role: 'user', content: 'Second' }]);
+    });
+
+    test('without a conversationId every request starts fresh with a new id', async () => {
+        const { sent, send } = fakeClaude([text('one'), text('two')]);
+        const target = makeApp(send);
+        const first = await ask(target, { prompt: 'First' });
+        const second = await ask(target, { prompt: 'Second' });
+        expect(second.body.conversationId).not.toBe(first.body.conversationId);
+        expect(sent[1]?.messages).toEqual([{ role: 'user', content: 'Second' }]);
+    });
+
+    test('a failed request leaves the history as it was', async () => {
+        const { sent, send } = fakeClaude([
+            text('one'),
+            new Response('overloaded', { status: 500 }),
+            text('three'),
+        ]);
+        const target = makeApp(send);
+        const first = await ask(target, { prompt: 'First' });
+        const failed = await ask(target, {
+            prompt: 'Second',
+            conversationId: first.body.conversationId,
+        });
+        expect(failed.status).toBe(500);
+        const third = await ask(target, {
+            prompt: 'Third',
+            conversationId: first.body.conversationId,
+        });
+        expect(third.status).toBe(200);
+        expect(sent[2]?.messages).toEqual([
+            { role: 'user', content: 'First' },
+            { role: 'assistant', content: text('one').content },
+            { role: 'user', content: 'Third' },
+        ]);
+    });
+
+    test('rejects a conversationId that is empty or not a string before calling Claude', async () => {
+        const { sent, send } = fakeClaude([]);
+        const target = makeApp(send);
+        expect((await ask(target, { prompt: 'Hi', conversationId: '' })).status).toBe(400);
+        expect((await ask(target, { prompt: 'Hi', conversationId: 7 })).status).toBe(400);
+        expect(sent).toHaveLength(0);
     });
 });

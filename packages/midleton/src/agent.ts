@@ -33,6 +33,7 @@ export async function runAgent(
     tools: ReadonlyMap<string, AnyOp>,
     options: AskOptions,
     ctx: Ctx<unknown>,
+    messages: Message[] = [],
 ): Promise<string> {
     // Call a stored `fetch` as a bare function: `options.fetch(...)` would make `options` the
     // `this` value, which Workers rejects.
@@ -40,7 +41,7 @@ export async function runAgent(
     const provider = options.provider ?? claude();
     const maxSteps = options.maxSteps ?? MAX_STEPS;
     const definitions = [...tools].map(([name, operation]) => toolDefinition(name, operation));
-    const messages: Message[] = [{ role: 'user', text: prompt }];
+    messages.push({ role: 'user', text: prompt });
 
     for (let step = 0; step < maxSteps; step++) {
         const reply = await provider({
@@ -51,10 +52,10 @@ export async function runAgent(
             messages,
             send,
         });
+        messages.push({ role: 'assistant', reply });
         if (reply.calls.length === 0) {
             return reply.text;
         }
-        messages.push({ role: 'assistant', reply });
         const results: ToolOutput[] = [];
         for (const call of reply.calls) {
             const operation = tools.get(call.name);
