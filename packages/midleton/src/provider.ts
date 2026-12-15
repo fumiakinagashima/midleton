@@ -39,6 +39,12 @@ export interface ProviderRequest {
     readonly tools: readonly ToolDefinition[];
     readonly messages: readonly Message[];
     readonly send: Fetch;
+    /**
+     * When set, the provider streams if it can and calls this with each piece of text as the
+     * model writes it. It still returns the whole `Reply`. A provider without streaming may
+     * ignore it.
+     */
+    readonly onText?: (text: string) => void;
 }
 
 /** Calls one LLM service once. Throws when the service answers with an error. */

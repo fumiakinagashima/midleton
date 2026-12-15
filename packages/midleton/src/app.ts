@@ -15,6 +15,7 @@ import { problem } from './problem.js';
 import type { Message } from './provider.js';
 import { createRouter } from './router.js';
 import { s } from './schema.js';
+import { eventStream } from './sse.js';
 
 export interface ExposeOptions {
     /** Method and path, e.g. `'POST /greet'`. */
@@ -273,8 +274,22 @@ export function createApp<Env = DefaultEnv>(): App<Env> {
                 const conversationId = input.value.conversationId ?? crypto.randomUUID();
                 // Work on a copy: a failed run must not leave a half-finished history behind
                 const messages = [...(conversations.get(conversationId) ?? [])];
+                const prompt = input.value.prompt;
+                if (request.headers.get('accept')?.includes('text/event-stream')) {
+                    return eventStream(async (send) => {
+                        await runAgent(
+                            prompt,
+                            agentTools,
+                            { ...options, apiKey, onText: (text) => send('text', { text }) },
+                            ctx,
+                            messages,
+                        );
+                        conversations.set(conversationId, messages);
+                        send('done', { conversationId });
+                    });
+                }
                 const answer = await runAgent(
-                    input.value.prompt,
+                    prompt,
                     agentTools,
                     { ...options, apiKey },
                     ctx,

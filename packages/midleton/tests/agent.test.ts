@@ -16,6 +16,7 @@ interface Sent {
     tools: Array<{ name: string; description?: string; input_schema: unknown }>;
     messages: Array<{ role: string; content: unknown }>;
     max_tokens: number;
+    stream?: boolean;
 }
 
 const fakeClaude = (replies: unknown[]) => {
@@ -416,6 +417,185 @@ describe('conversation history on the agent endpoint', () => {
         const target = makeApp(send);
         expect((await ask(target, { prompt: 'Hi', conversationId: '' })).status).toBe(400);
         expect((await ask(target, { prompt: 'Hi', conversationId: 7 })).status).toBe(400);
+        expect(sent).toHaveLength(0);
+    });
+});
+
+describe('streaming on the agent endpoint', () => {
+    const sse = (...events: Array<Record<string, unknown> & { type: string }>) =>
+        new Response(
+            events
+                .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+                .join(''),
+            { headers: { 'content-type': 'text/event-stream' } },
+        );
+    const start = (index: number, block: object) => ({
+        type: 'content_block_start',
+        index,
+        content_block: block,
+    });
+    const delta = (index: number, change: object) => ({
+        type: 'content_block_delta',
+        index,
+        delta: change,
+    });
+    const stop = (index: number) => ({ type: 'content_block_stop', index });
+    const textBlock = (...pieces: string[]) => [
+        start(0, { type: 'text', text: '' }),
+        ...pieces.map((text) => delta(0, { type: 'text_delta', text })),
+        stop(0),
+    ];
+    const textStream = (...pieces: string[]) =>
+        sse(
+            { type: 'message_start', message: {} },
+            ...textBlock(...pieces),
+            { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+            { type: 'message_stop' },
+        );
+    const toolStream = (preface: string) =>
+        sse(
+            { type: 'message_start', message: {} },
+            ...textBlock(preface),
+            start(1, { type: 'tool_use', id: 'toolu_1', name: 'greet', input: {} }),
+            delta(1, { type: 'input_json_delta', partial_json: '{"na' }),
+            delta(1, { type: 'input_json_delta', partial_json: 'me":"Taro"}' }),
+            stop(1),
+            { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+            { type: 'message_stop' },
+        );
+
+    const makeApp = (send: ReturnType<typeof fakeClaude>['send']) => {
+        const target = createApp();
+        const hello = target.op({
+            description: 'Say hello',
+            input: s.object({ name: s.string() }),
+            handler: (input) => ({ message: `Hello, ${input.name}!` }),
+        });
+        return target
+            .expose(hello, { agent: 'greet' })
+            .agent('assistant', { model: 'claude-sonnet-5-5', fetch: send });
+    };
+
+    const post = (target: Pick<App, 'fetch'>, body: object, stream = true) =>
+        target.fetch(
+            new Request('http://localhost/agents/assistant', {
+                method: 'POST',
+                headers: stream ? { accept: 'text/event-stream' } : {},
+                body: JSON.stringify(body),
+            }),
+            { ANTHROPIC_API_KEY: 'test-key' },
+        );
+
+    const parseEvents = async (response: Response) =>
+        (await response.text())
+            .split('\n\n')
+            .filter((block) => block !== '')
+            .map((block) => {
+                const [event, data] = block.split('\n');
+                return {
+                    event: event?.slice(7),
+                    data: JSON.parse(data?.slice(6) ?? 'null') as unknown,
+                };
+            });
+
+    test('streams the text as it is written, then the conversationId', async () => {
+        const { sent, send } = fakeClaude([
+            textStream('Hel', 'lo'),
+            { content: [{ type: 'text', text: 'Again' }] },
+        ]);
+        const target = makeApp(send);
+        const response = await post(target, { prompt: 'Hi' });
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-type')).toBe('text/event-stream');
+        const events = await parseEvents(response);
+        expect(sent[0]?.stream).toBe(true);
+        expect(events).toHaveLength(3);
+        expect(events.slice(0, 2)).toEqual([
+            { event: 'text', data: { text: 'Hel' } },
+            { event: 'text', data: { text: 'lo' } },
+        ]);
+        expect(events[2]?.event).toBe('done');
+        const done = events[2]?.data as { conversationId: string } | undefined;
+        const conversationId = done?.conversationId;
+
+        // The streamed reply is in the history: a plain JSON request continues it.
+        const next = await post(target, { prompt: 'More', conversationId }, false);
+        expect(next.status).toBe(200);
+        expect(sent[1]?.stream).toBeUndefined();
+        expect(sent[1]?.messages).toEqual([
+            { role: 'user', content: 'Hi' },
+            { role: 'assistant', content: [{ type: 'text', text: 'Hello' }] },
+            { role: 'user', content: 'More' },
+        ]);
+    });
+
+    test('runs a tool whose input arrives in pieces, and streams the next step', async () => {
+        const { sent, send } = fakeClaude([toolStream('Let me greet.'), textStream('Done')]);
+        const response = await post(makeApp(send), { prompt: 'Greet Taro' });
+        const events = await parseEvents(response);
+        expect(events.map((event) => event.event)).toEqual(['text', 'text', 'done']);
+        expect(events.slice(0, 2).map((event) => event.data)).toEqual([
+            { text: 'Let me greet.' },
+            { text: 'Done' },
+        ]);
+        expect(sent[1]?.messages[1]).toEqual({
+            role: 'assistant',
+            content: [
+                { type: 'text', text: 'Let me greet.' },
+                { type: 'tool_use', id: 'toolu_1', name: 'greet', input: { name: 'Taro' } },
+            ],
+        });
+        expect(sent[1]?.messages[2]).toEqual({
+            role: 'user',
+            content: [
+                {
+                    type: 'tool_result',
+                    tool_use_id: 'toolu_1',
+                    content: '{"message":"Hello, Taro!"}',
+                    is_error: false,
+                },
+            ],
+        });
+    });
+
+    test('an API error ends the stream with an error event and keeps the history', async () => {
+        const { sent, send } = fakeClaude([
+            new Response('overloaded', { status: 500 }),
+            textStream('ok'),
+        ]);
+        const target = makeApp(send);
+        const failed = await post(target, { prompt: 'First', conversationId: 'c1' });
+        expect(failed.status).toBe(200);
+        expect(await parseEvents(failed)).toEqual([
+            { event: 'error', data: { message: 'Agent failed' } },
+        ]);
+        const retry = await post(target, { prompt: 'Second', conversationId: 'c1' });
+        expect((await parseEvents(retry)).map((event) => event.event)).toEqual(['text', 'done']);
+        expect(sent[1]?.messages).toEqual([{ role: 'user', content: 'Second' }]);
+    });
+
+    test('a stream that ends before message_stop is an error, not a finished answer', async () => {
+        const { send } = fakeClaude([sse(...textBlock('partial'))]);
+        const events = await parseEvents(await post(makeApp(send), { prompt: 'Hi' }));
+        expect(events.map((event) => event.event)).toEqual(['text', 'error']);
+    });
+
+    test('an error event from Claude does not leak its details', async () => {
+        const { send } = fakeClaude([
+            sse({
+                type: 'error',
+                error: { type: 'overloaded_error', message: 'secret detail' },
+            }),
+        ]);
+        const events = await parseEvents(await post(makeApp(send), { prompt: 'Hi' }));
+        expect(events).toEqual([{ event: 'error', data: { message: 'Agent failed' } }]);
+    });
+
+    test('a bad body gets a plain 400 before any stream starts', async () => {
+        const { sent, send } = fakeClaude([]);
+        const response = await post(makeApp(send), {});
+        expect(response.status).toBe(400);
+        expect(response.headers.get('content-type')).toBe('application/problem+json');
         expect(sent).toHaveLength(0);
     });
 });

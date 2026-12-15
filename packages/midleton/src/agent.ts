@@ -22,6 +22,8 @@ export interface AgentOptions {
 export interface AskOptions extends AgentOptions {
     /** Anthropic API key. */
     readonly apiKey: string;
+    /** Called with each piece of text as the model writes it (if the provider can stream). */
+    readonly onText?: (text: string) => void;
 }
 
 /**
@@ -51,6 +53,7 @@ export async function runAgent(
             tools: definitions,
             messages,
             send,
+            onText: options.onText,
         });
         messages.push({ role: 'assistant', reply });
         if (reply.calls.length === 0) {
